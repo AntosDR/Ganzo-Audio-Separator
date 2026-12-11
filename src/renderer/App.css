@@ -458,7 +458,7 @@ button.carousel-dot.active {
 }
 .run-summary {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 10px;
 	background: rgba(16, 22, 50, 0.68);
 	border: 1px solid rgba(165, 180, 252, 0.24);
