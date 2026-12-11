@@ -1,7 +1,7 @@
 {
 	"name": "ganzo-audio-separator",
 	"desktopName": "Ganzo Audio Separator",
-	"version": "0.1.0",
+	"version": "1.0.0-alpha",
 	"description": "Cross-platform audio source separation and musician tools.",
 	"author": "AntosDR",
 	"homepage": "https://github.com/AntosDR/Ganzo-Audio-Separator#readme",
