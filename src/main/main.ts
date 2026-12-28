@@ -89,10 +89,20 @@ function startBackend(): Promise<void> {
 		const args = app.isPackaged
 			? []
 			: [path.join(appRoot, 'backend', 'main.py')];
+		const pathEnvKey =
+			Object.keys(process.env).find(
+				(key) => key.toLowerCase() === 'path',
+			) ?? 'PATH';
 		const child = spawn(command, args, {
 			stdio: ['ignore', 'pipe', 'pipe'],
 			env: {
 				...process.env,
+				[pathEnvKey]: [
+					path.dirname(ffmpegPath),
+					process.env[pathEnvKey],
+				]
+					.filter(Boolean)
+					.join(path.delimiter),
 				GANZO_AUTH_TOKEN: backendToken,
 				GANZO_MODEL_DIR: path.join(app.getPath('userData'), 'models'),
 				GANZO_WORK_DIR: path.join(
@@ -224,11 +234,15 @@ async function backendRequest<T>(
 	endpoint: string,
 	method = 'GET',
 	payload?: unknown,
+	timeoutMs?: number,
 ): Promise<T> {
 	await startBackend();
 	if (!backendPort) throw new Error('The audio sidecar is not available.');
 	const response = await fetch(`http://127.0.0.1:${backendPort}${endpoint}`, {
 		method,
+		...(timeoutMs === undefined
+			? {}
+			: { signal: AbortSignal.timeout(timeoutMs) }),
 		headers: {
 			authorization: `Bearer ${backendToken}`,
 			...(payload ? { 'content-type': 'application/json' } : {}),
@@ -287,7 +301,7 @@ ipcMain.handle('audio:choose-output', async (event) => {
 
 ipcMain.handle('audio:models', async (event) => {
 	if (!trusted(event)) throw new Error('Untrusted renderer.');
-	return backendRequest('/models/status');
+	return backendRequest('/models/status', 'GET', undefined, 30_000);
 });
 
 ipcMain.handle('audio:download-model', async (event, request: unknown) => {

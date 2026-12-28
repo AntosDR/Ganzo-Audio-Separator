@@ -96,6 +96,8 @@ export default function App() {
 	const [outputFormat, setOutputFormat] =
 		useState<AudioProcessRequest['outputFormat']>('wav24');
 	const [models, setModels] = useState<ModelStorage | null>(null);
+	const [modelsLoading, setModelsLoading] = useState(false);
+	const [modelsError, setModelsError] = useState('');
 	const [download, setDownload] = useState<DownloadState | null>(null);
 	const [showStorage, setShowStorage] = useState(false);
 	const [processing, setProcessing] = useState(false);
@@ -151,14 +153,25 @@ export default function App() {
 		inputSwiper.current?.slideTo(inputSlide);
 	}, [inputSlide]);
 
-	async function refreshModels(): Promise<ModelStorage | null> {
+	async function refreshModels(
+		showGlobalError = true,
+	): Promise<ModelStorage | null> {
+		setModelsLoading(true);
+		setModelsError('');
 		try {
 			const result = await window.audioApi.getModels();
 			setModels(result);
 			return result;
 		} catch (cause) {
-			setError(errorMessage(cause, 'Could not read the model cache.'));
+			const message = errorMessage(
+				cause,
+				'Could not read the model cache.',
+			);
+			setModelsError(message);
+			if (showGlobalError) setError(message);
 			return null;
+		} finally {
+			setModelsLoading(false);
 		}
 	}
 
@@ -417,7 +430,10 @@ export default function App() {
 					className="settings-gear"
 					type="button"
 					aria-label="Open model storage settings"
-					onClick={() => setShowStorage(true)}
+					onClick={() => {
+						setShowStorage(true);
+						void refreshModels(false);
+					}}
 				>
 					⚙
 				</button>
@@ -966,8 +982,25 @@ export default function App() {
 							location is fixed.
 						</p>
 						<code className="model-directory">
-							{models?.directory ?? 'Loading…'}
+							{modelsLoading
+								? 'Loading…'
+								: (models?.directory ?? 'Unavailable')}
 						</code>
+						{modelsLoading && (
+							<p role="status">Loading model storage…</p>
+						)}
+						{modelsError && (
+							<div className="alert" role="alert">
+								{modelsError}
+								<button
+									type="button"
+									disabled={modelsLoading}
+									onClick={() => void refreshModels(false)}
+								>
+									Retry
+								</button>
+							</div>
+						)}
 						<ul className="model-list">
 							{models?.models.map((item) => (
 								<li key={item.id}>

@@ -183,6 +183,24 @@ describe('Ganzo Audio Separator workflow', () => {
 		await waitFor(() => expect(api.getModels).toHaveBeenCalled());
 	});
 
+	it('refreshes model storage when opened and shows load failures with a retry option', async () => {
+		render(<App />);
+		await waitFor(() => expect(api.getModels).toHaveBeenCalledTimes(1));
+		api.getModels.mockRejectedValueOnce(new Error('Sidecar unavailable.'));
+
+		fireEvent.click(
+			screen.getByRole('button', {
+				name: 'Open model storage settings',
+			}),
+		);
+
+		expect(await screen.findByRole('alert')).toHaveTextContent(
+			'Sidecar unavailable.',
+		);
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+		expect(api.getModels).toHaveBeenCalledTimes(2);
+	});
+
 	it('downloads the required model before committing a separation mode', async () => {
 		await loadTrackAndOpenSeparation();
 
