@@ -7,7 +7,9 @@ which also builds the app and runs the Electron E2E tests.
 It reuses the app's model cache when present; otherwise, it downloads only the
 required Demucs htdemucs and Whisper small models to a persistent cache outside
 the repository. The first run needs internet access and approximately 600 MB of
-free disk space. Later runs reuse the cached files.
+free disk space. Later runs reuse the cached files. Model downloads use the
+FFmpeg binary bundled with the app, so a system FFmpeg installation is not
+required.
 
 Set `GANZO_E2E_MODEL_DIR` to use a different persistent model cache. Set
 `GANZO_E2E_PYTHON` to select the Python interpreter used for downloads; by

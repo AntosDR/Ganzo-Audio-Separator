@@ -1,12 +1,18 @@
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const ffmpegStatic = require('ffmpeg-static-electron');
 const {
 	MODEL_FILES,
 	getModelDirectory,
 	hasModelFiles,
 } = require('./support/model-cache.cjs');
 
+const ffmpegPath =
+	typeof ffmpegStatic === 'string' ? ffmpegStatic : ffmpegStatic.path;
+const pathEnvKey =
+	Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ??
+	'PATH';
 const modelDirectory = getModelDirectory();
 const projectRoot = path.resolve(__dirname, '..');
 const backendEntry = path.join(projectRoot, 'backend', 'main.py');
@@ -44,6 +50,13 @@ for (const modelId of Object.keys(MODEL_FILES)) {
 			stdio: 'inherit',
 			env: {
 				...process.env,
+				[pathEnvKey]: [
+					path.dirname(ffmpegPath),
+					process.env[pathEnvKey],
+				]
+					.filter(Boolean)
+					.join(path.delimiter),
+				FFMPEG_PATH: ffmpegPath,
 				GANZO_MODEL_DIR: modelDirectory,
 			},
 		},
