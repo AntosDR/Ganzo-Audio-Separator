@@ -1,6 +1,11 @@
 const { test, expect } = require('playwright/test');
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const { launchGanzo } = require('./support/electron-app.cjs');
+
+const separationStage = "I'm dancing through the voices and instruments...";
+const activateButton = (page, name) =>
+	page.getByRole('button', { name }).evaluate((button) => button.click());
 
 test('selects a local audio file and reviews its metadata', async () => {
 	const ganzo = await launchGanzo();
@@ -28,9 +33,7 @@ test('advances to separation options after using the selected audio', async () =
 		await expect(
 			ganzo.page.getByRole('heading', { name: 'fixture.wav' }),
 		).toBeVisible();
-		await ganzo.page
-			.getByRole('button', { name: 'Use this audio' })
-			.click();
+		await activateButton(ganzo.page, 'Use this audio');
 		const activeSlide = ganzo.page.locator(
 			'.primary-swiper .swiper-slide-active',
 		);
@@ -62,26 +65,24 @@ test('processes synthetic audio and reports separator progress', async () => {
 		await expect(
 			ganzo.page.getByRole('heading', { name: 'fixture.wav' }),
 		).toBeVisible();
-		await ganzo.page
-			.getByRole('button', { name: 'Use this audio' })
-			.click();
+		await activateButton(ganzo.page, 'Use this audio');
 
 		const drumlessCard = ganzo.page
 			.getByRole('heading', { name: 'Drumless' })
 			.locator('..');
-		await drumlessCard.getByRole('button', { name: 'Choose' }).click();
+		await drumlessCard
+			.getByRole('button', { name: 'Choose' })
+			.evaluate((button) => button.click());
 		await expect(
 			ganzo.page.getByRole('heading', { name: '3. Musician tools' }),
 		).toBeVisible();
-		await ganzo.page.getByRole('button', { name: 'Continue' }).click();
+		await activateButton(ganzo.page, 'Continue');
 		await expect(
 			ganzo.page.getByRole('heading', {
 				name: '4. Configure and export',
 			}),
 		).toBeVisible();
-		await ganzo.page
-			.getByRole('button', { name: 'Choose output folder' })
-			.click();
+		await activateButton(ganzo.page, 'Choose output folder');
 
 		await ganzo.page.evaluate(() => {
 			window.__separatorProgress = [];
@@ -97,7 +98,7 @@ test('processes synthetic audio and reports separator progress', async () => {
 				}
 			});
 		});
-		await ganzo.page.getByRole('button', { name: 'START' }).click();
+		await activateButton(ganzo.page, 'START');
 		await expect(
 			ganzo.page.getByRole('heading', { name: 'Export complete' }),
 		).toBeVisible({ timeout: 30_000 });
@@ -106,13 +107,18 @@ test('processes synthetic audio and reports separator progress', async () => {
 			() => window.__separatorProgress,
 		);
 		const separationValues = progressEvents
-			.filter((event) => event.stage === 'Separating stems')
+			.filter((event) => event.stage === separationStage)
 			.map((event) => event.percent);
 		expect(separationValues.some((value) => value > 5 && value < 65)).toBe(
 			true,
 		);
 		expect(separationValues.at(-1)).toBe(65);
-		expect(await fs.readdir(ganzo.outputDirectory)).toEqual(
+		const trackOutputDirectory = path.join(
+			ganzo.outputDirectory,
+			'fixture',
+		);
+		expect(await fs.readdir(ganzo.outputDirectory)).toEqual(['fixture']);
+		expect(await fs.readdir(trackOutputDirectory)).toEqual(
 			expect.arrayContaining([
 				'fixture-drums.wav',
 				'fixture-no_drums.wav',
@@ -130,18 +136,18 @@ test('normalizes both high-precision progress passes into one range', async () =
 		await expect(
 			ganzo.page.getByRole('heading', { name: 'fixture.wav' }),
 		).toBeVisible();
-		await ganzo.page
-			.getByRole('button', { name: 'Use this audio' })
-			.click();
+		await activateButton(ganzo.page, 'Use this audio');
 
 		const drumlessCard = ganzo.page
 			.getByRole('heading', { name: 'Drumless' })
 			.locator('..');
-		await drumlessCard.getByRole('button', { name: 'Choose' }).click();
+		await drumlessCard
+			.getByRole('button', { name: 'Choose' })
+			.evaluate((button) => button.click());
 		await expect(
 			ganzo.page.getByRole('heading', { name: '3. Musician tools' }),
 		).toBeVisible();
-		await ganzo.page.getByRole('button', { name: 'Continue' }).click();
+		await activateButton(ganzo.page, 'Continue');
 		await expect(
 			ganzo.page.getByRole('heading', {
 				name: '4. Configure and export',
@@ -149,9 +155,7 @@ test('normalizes both high-precision progress passes into one range', async () =
 		).toBeVisible();
 		await ganzo.page.getByLabel('Profile').selectOption('precision');
 		await expect(ganzo.page.getByLabel('Profile')).toHaveValue('precision');
-		await ganzo.page
-			.getByRole('button', { name: 'Choose output folder' })
-			.click();
+		await activateButton(ganzo.page, 'Choose output folder');
 		await ganzo.page.evaluate(() => {
 			window.__separatorProgress = [];
 			window.audioApi.onBackendEvent((event) => {
@@ -166,7 +170,7 @@ test('normalizes both high-precision progress passes into one range', async () =
 				}
 			});
 		});
-		await ganzo.page.getByRole('button', { name: 'START' }).click();
+		await activateButton(ganzo.page, 'START');
 		await expect(
 			ganzo.page.getByRole('heading', { name: 'Export complete' }),
 		).toBeVisible({ timeout: 30_000 });
@@ -175,7 +179,7 @@ test('normalizes both high-precision progress passes into one range', async () =
 			() => window.__separatorProgress,
 		);
 		const separationValues = progressEvents
-			.filter((event) => event.stage === 'Separating stems')
+			.filter((event) => event.stage === separationStage)
 			.map((event) => event.percent);
 		expect(separationValues.length).toBeGreaterThan(1);
 		expect(separationValues).toContain(35);

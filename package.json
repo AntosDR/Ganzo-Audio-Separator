@@ -32,7 +32,8 @@
 		"rebuild": "electron-rebuild --parallel --types prod,dev,optional --module-dir .",
 		"test": "npm run test:unit && npm run test:e2e",
 		"test:unit": "jest --runInBand",
-		"test:e2e": "playwright test e2e --workers=1",
+		"pretest:e2e": "npm run build",
+		"test:e2e": "node e2e/ensure-real-models.cjs && playwright test e2e --workers=1",
 		"test:smoke": "node .erb/scripts/smoke-test.cjs",
 		"preview": "electron-vite preview"
 	},

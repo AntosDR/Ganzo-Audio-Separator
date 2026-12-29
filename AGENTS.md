@@ -17,6 +17,8 @@ React/Swiper renderer and a Python AI sidecar.
 - Keep `package.json` and `package-lock.json` synchronized. Do not configure
   release publishing without explicit authorization.
 - Put product documentation in `docs/`.
+- Keep all user-facing copy, including labels, statuses, progress messages, and
+  error messages, in English.
 
 ## Validation
 

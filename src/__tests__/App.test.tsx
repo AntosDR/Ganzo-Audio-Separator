@@ -117,6 +117,7 @@ const api = {
 	clearModels: jest.fn(),
 	process: jest.fn(),
 	revealOutput: jest.fn(),
+	openOutputFile: jest.fn(),
 	onBackendEvent: jest.fn(() => () => {}),
 };
 
@@ -145,7 +146,7 @@ beforeEach(() => {
 	api.cancelModelDownload.mockResolvedValue({ cancelled: true });
 	api.chooseOutput.mockResolvedValue('/tmp/ganzo-output');
 	api.process.mockResolvedValue({
-		outputs: ['/tmp/ganzo-output/song-Drums.wav'],
+		outputs: ['/tmp/ganzo-output/song/song-Drums.wav'],
 	});
 	Object.defineProperty(window, 'audioApi', {
 		configurable: true,
@@ -195,10 +196,159 @@ describe('Ganzo Audio Separator workflow', () => {
 		);
 
 		expect(await screen.findByRole('alert')).toHaveTextContent(
+			"Couldn't load the model library. Please try again.",
+		);
+		expect(screen.getByRole('alert')).not.toHaveTextContent(
 			'Sidecar unavailable.',
 		);
 		expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
 		expect(api.getModels).toHaveBeenCalledTimes(2);
+	});
+
+	it('shows a friendly message when YouTube fetching fails', async () => {
+		api.fetchYouTube.mockRejectedValueOnce(
+			new Error('yt-dlp: HTTP Error 403: private video'),
+		);
+		render(<App />);
+		fireEvent.change(screen.getByLabelText('Or paste a YouTube URL'), {
+			target: { value: 'https://www.youtube.com/watch?v=fixture' },
+		});
+		fireEvent.click(screen.getByRole('button', { name: 'Fetch audio' }));
+
+		expect(await screen.findByRole('alert')).toHaveTextContent(
+			"We couldn't fetch that YouTube audio. Check the link and try again.",
+		);
+		expect(screen.getByRole('alert')).not.toHaveTextContent(
+			'HTTP Error 403',
+		);
+	});
+
+	it('does not expose technical processing errors to the user', async () => {
+		await loadTrackAndOpenSeparation();
+		fireEvent.click(
+			within(
+				screen
+					.getByRole('heading', { name: 'Drumless' })
+					.closest('article')!,
+			).getByRole('button', { name: 'Choose' }),
+		);
+		await screen.findByRole('heading', { name: '3. Musician tools' });
+		fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+		await screen.findByRole('heading', {
+			name: '4. Configure and export',
+		});
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Choose output folder' }),
+		);
+		await waitFor(() =>
+			expect(screen.getByText('/tmp/ganzo-output')).toBeInTheDocument(),
+		);
+		api.process.mockRejectedValueOnce(
+			new Error(
+				'Library cublas64_12.dll is not found or cannot be loaded',
+			),
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'START' }));
+
+		expect(await screen.findByRole('alert')).toHaveTextContent(
+			'Something went wrong while working on this track. Please try again.',
+		);
+		expect(screen.getByRole('alert')).not.toHaveTextContent(
+			'cublas64_12.dll',
+		);
+	});
+
+	it('shows output names and opens a selected file in the default app', async () => {
+		await loadTrackAndOpenSeparation();
+		const card = screen
+			.getByRole('heading', { name: 'Drumless' })
+			.closest('article');
+		fireEvent.click(within(card!).getByRole('button', { name: 'Choose' }));
+		await screen.findByRole('heading', { name: '3. Musician tools' });
+		fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+		await screen.findByRole('heading', {
+			name: '4. Configure and export',
+		});
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Choose output folder' }),
+		);
+		await waitFor(() =>
+			expect(screen.getByText('/tmp/ganzo-output')).toBeInTheDocument(),
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'START' }));
+
+		expect(
+			await screen.findByRole('heading', {
+				name: 'Export complete: song',
+			}),
+		).toBeInTheDocument();
+		expect(screen.getByText('Drums')).toBeInTheDocument();
+		expect(
+			screen.queryByText('/tmp/ganzo-output/song/song-Drums.wav'),
+		).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole('button', { name: 'Open Drums' }));
+		await waitFor(() =>
+			expect(api.openOutputFile).toHaveBeenCalledWith(
+				'/tmp/ganzo-output/song/song-Drums.wav',
+			),
+		);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Folder' }));
+		expect(api.revealOutput).toHaveBeenCalledWith(
+			'/tmp/ganzo-output/song/song-Drums.wav',
+		);
+	});
+
+	it('clears the previous export result when returning to choose an action', async () => {
+		await loadTrackAndOpenSeparation();
+
+		const chooseDrumless = () => {
+			const card = screen
+				.getByRole('heading', { name: 'Drumless' })
+				.closest('article');
+			fireEvent.click(within(card!).getByRole('button'));
+		};
+
+		chooseDrumless();
+		await screen.findByRole('heading', { name: '3. Musician tools' });
+		fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+		await screen.findByRole('heading', {
+			name: '4. Configure and export',
+		});
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Choose output folder' }),
+		);
+		await waitFor(() =>
+			expect(screen.getByText('/tmp/ganzo-output')).toBeInTheDocument(),
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'START' }));
+		expect(
+			await screen.findByRole('heading', {
+				name: 'Export complete: song',
+			}),
+		).toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+		await screen.findByRole('heading', { name: '3. Musician tools' });
+		expect(
+			screen.queryByRole('heading', { name: 'Export complete: song' }),
+		).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+		await screen.findByRole('heading', {
+			name: '2. Choose separation targets',
+		});
+		chooseDrumless();
+		await screen.findByRole('heading', { name: '3. Musician tools' });
+		fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+		await screen.findByRole('heading', {
+			name: '4. Configure and export',
+		});
+		// Re-enter export so stale output state cannot hide behind an inactive slide.
+		expect(
+			screen.queryByRole('heading', { name: 'Export complete: song' }),
+		).not.toBeInTheDocument();
 	});
 
 	it('downloads the required model before committing a separation mode', async () => {

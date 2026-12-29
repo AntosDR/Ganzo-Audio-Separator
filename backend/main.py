@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ WORK_DIR = Path(os.environ.get("GANZO_WORK_DIR", APP_ROOT / "work")).resolve()
 FFMPEG_PATH = os.environ.get("FFMPEG_PATH", "ffmpeg")
 AUTH_TOKEN = os.environ.get("GANZO_AUTH_TOKEN", "")
 PORT = int(os.environ.get("GANZO_PORT", "0"))
+logger = logging.getLogger("ganzo")
 
 MODEL_SPECS: dict[str, dict[str, Any]] = {
     "separation-fast": {
@@ -88,6 +90,7 @@ class YouTubeRequest(BaseModel):
 class ProcessRequest(BaseModel):
     input_path: str = Field(alias="inputPath")
     output_dir: str = Field(alias="outputDir")
+    track_name: str | None = Field(default=None, alias="trackName")
     mode: str
     profile: str = "fast"
     output_format: str = Field(default="wav24", alias="outputFormat")
@@ -186,6 +189,32 @@ def safe_stem(value: str) -> str:
     return cleaned or "audio"
 
 
+def is_cuda_runtime_error(error: Exception) -> bool:
+    message = str(error).casefold()
+    return any(
+        marker in message
+        for marker in (
+            "cublas",
+            "cudnn",
+            "cuda error",
+            "cuda runtime",
+            "cuda driver",
+            "cudaexecutionprovider",
+        )
+    )
+
+
+def emit_progress(job_id: str, stage: str, percent: int) -> None:
+    emit(
+        {
+            "type": "progress",
+            "jobId": job_id,
+            "stage": stage,
+            "percent": percent,
+        }
+    )
+
+
 def unique_output_path(directory: Path, name: str, extension: str) -> Path:
     candidate = directory / f"{name}.{extension}"
     index = 1
@@ -242,43 +271,68 @@ def process_audio(request: ProcessRequest, job_id: str, cancelled: threading.Eve
                 f"Required model is not installed: {MODEL_SPECS[lyrics_model_id]['name']}."
             )
 
+    output_stem = safe_stem(request.track_name or input_path.stem)
+    output_dir = output_dir / output_stem
     output_dir.mkdir(parents=True, exist_ok=True)
-    output_stem = safe_stem(input_path.stem)
     work_dir = WORK_DIR / job_id
     work_dir.mkdir(parents=True, exist_ok=True)
-    emit({"type": "progress", "jobId": job_id, "stage": "separating", "percent": 5})
-    separator = Separator(
-        model_file_dir=str(MODEL_DIR),
-        output_dir=str(work_dir),
-        output_format="WAV",
-        demucs_params={"shifts": 1 if request.profile == "fast" else 2},
-    )
-    if not request.use_gpu:
-        import torch
-
-        separator.torch_device = torch.device("cpu")
-        separator.onnx_execution_provider = ["CPUExecutionProvider"]
-    if request.use_gpu and sys.platform == "win32":
-        emit(
-            {
-                "type": "progress",
-                "jobId": job_id,
-                "stage": "Demucs does not support DirectML; using CPU or available CUDA",
-                "percent": 5,
-            }
+    use_cuda = request.use_gpu and _torch_cuda_available()
+    if request.use_gpu and not use_cuda:
+        emit_progress(
+            job_id,
+            "The GPU is out today—CPU, you're up!",
+            5,
         )
-    separator.load_model(
-        model_filename=MODEL_SPECS[model_id]["filename"],
-    )
-    if cancelled.is_set():
-        raise InterruptedError("Processing was cancelled.")
-    separated_paths = [
-        path if path.is_absolute() else work_dir / path
-        for path in map(Path, separator.separate(str(input_path)))
-    ]
+    elif not request.use_gpu:
+        emit_progress(job_id, "The CPU is warming up its engines...", 5)
+    else:
+        emit_progress(
+            job_id,
+            "I'm dancing through the voices and instruments...",
+            5,
+        )
+
+    def separate_stems(force_cpu: bool) -> list[Path]:
+        separator = Separator(
+            model_file_dir=str(MODEL_DIR),
+            output_dir=str(work_dir),
+            output_format="WAV",
+            demucs_params={"shifts": 1 if request.profile == "fast" else 2},
+        )
+        if force_cpu:
+            import torch
+
+            separator.torch_device = torch.device("cpu")
+            separator.onnx_execution_provider = ["CPUExecutionProvider"]
+        separator.load_model(model_filename=MODEL_SPECS[model_id]["filename"])
+        if cancelled.is_set():
+            raise InterruptedError("Processing was cancelled.")
+        return [
+            path if path.is_absolute() else work_dir / path
+            for path in map(Path, separator.separate(str(input_path)))
+        ]
+
+    try:
+        separated_paths = separate_stems(force_cpu=not use_cuda)
+    except Exception as error:
+        if not use_cuda or not is_cuda_runtime_error(error):
+            raise
+        logger.warning(
+            "CUDA failed during source separation; retrying with CPU",
+            exc_info=True,
+        )
+        emit_progress(
+            job_id,
+            "The GPU is out today—CPU, you're up!",
+            5,
+        )
+        shutil.rmtree(work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        separated_paths = separate_stems(force_cpu=True)
+
     if not separated_paths:
         raise RuntimeError("The separator did not produce any stems.")
-    emit({"type": "progress", "jobId": job_id, "stage": "exporting", "percent": 65})
+    emit_progress(job_id, "Polishing the stems for the grand finale...", 65)
 
     if request.mode == "full":
         selected_stems = separated_paths
@@ -422,7 +476,7 @@ def process_audio(request: ProcessRequest, job_id: str, cancelled: threading.Eve
                 {
                     "type": "progress",
                     "jobId": job_id,
-                    "stage": "Whisper GPU unavailable; using CPU",
+                    "stage": "The GPU is out, but the CPU can still find the lyrics!",
                     "percent": 82,
                 }
             )
@@ -433,25 +487,29 @@ def process_audio(request: ProcessRequest, job_id: str, cancelled: threading.Eve
         )
         whisper_spec = MODEL_SPECS[whisper_id]
         whisper_model_dir = MODEL_DIR / "whisper" / str(whisper_spec["model"])
-        whisper = WhisperModel(
-            str(whisper_model_dir),
-            device="cuda" if whisper_gpu else "cpu",
-            compute_type="float16" if whisper_gpu else "int8",
-        )
         try:
+            whisper = WhisperModel(
+                str(whisper_model_dir),
+                device="cuda" if whisper_gpu else "cpu",
+                compute_type="float16" if whisper_gpu else "int8",
+            )
             segments, _ = whisper.transcribe(
                 str(vocal_path),
                 language=request.lyrics_language,
             )
             lyrics = list(segments)
-        except RuntimeError as error:
-            if not whisper_gpu or "libcublas.so" not in str(error):
+        except Exception as error:
+            if not whisper_gpu or not is_cuda_runtime_error(error):
                 raise
+            logger.warning(
+                "CUDA failed during lyric transcription; retrying with CPU",
+                exc_info=True,
+            )
             emit(
                 {
                     "type": "progress",
                     "jobId": job_id,
-                    "stage": "Whisper CUDA runtime unavailable; using CPU",
+                    "stage": "The GPU is out, but the CPU can still find the lyrics!",
                     "percent": 82,
                 }
             )
@@ -473,15 +531,33 @@ def process_audio(request: ProcessRequest, job_id: str, cancelled: threading.Eve
         write_lyrics(lyrics, lyrics_path, request.lyrics_format)
         output_paths.append(lyrics_path)
 
-    emit({"type": "progress", "jobId": job_id, "stage": "complete", "percent": 100})
+    emit_progress(job_id, "Your track is ready for an encore!", 100)
     shutil.rmtree(work_dir, ignore_errors=True)
     return [str(path) for path in output_paths]
 
 
 def _cuda_available() -> bool:
-    import ctranslate2
+    try:
+        import ctranslate2
 
-    return ctranslate2.get_cuda_device_count() > 0
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception as error:
+        if not is_cuda_runtime_error(error):
+            raise
+        logger.warning("CUDA is unavailable for lyric transcription", exc_info=True)
+        return False
+
+
+def _torch_cuda_available() -> bool:
+    try:
+        import torch
+
+        return torch.cuda.is_available()
+    except Exception as error:
+        if not is_cuda_runtime_error(error):
+            raise
+        logger.warning("CUDA is unavailable for source separation", exc_info=True)
+        return False
 
 
 @app.get("/health")
@@ -580,7 +656,11 @@ async def download_model(payload: DownloadRequest):
         output, _ = await communicate_task
         if process.returncode:
             message = output.decode(errors="replace")[-2000:] if output else "Model download failed."
-            raise HTTPException(status_code=500, detail=message)
+            logger.error("Model download failed: %s", message)
+            raise HTTPException(
+                status_code=500,
+                detail="The model download could not be completed.",
+            )
         emit(
             {
                 "type": "model-download",
@@ -680,7 +760,11 @@ async def fetch_youtube(payload: YouTubeRequest):
             "webpageUrl": info.get("webpage_url"),
         }
     except Exception as error:
-        raise HTTPException(status_code=500, detail=str(error)) from error
+        logger.exception("YouTube audio fetch failed")
+        raise HTTPException(
+            status_code=500,
+            detail="We couldn't fetch that YouTube audio. Check the link and try again.",
+        ) from error
 
 
 @app.post("/process")
@@ -696,8 +780,18 @@ async def process_request(payload: ProcessRequest):
     except InterruptedError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
-        emit({"type": "error", "jobId": job_id, "message": str(error)})
-        raise HTTPException(status_code=500, detail=str(error)) from error
+        logger.exception("Audio processing failed")
+        emit(
+            {
+                "type": "error",
+                "jobId": job_id,
+                "message": "Something went wrong while working on this track. Please try again.",
+            }
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Something went wrong while working on this track. Please try again.",
+        ) from error
     finally:
         active_jobs.pop(job_id, None)
         shutil.rmtree(WORK_DIR / job_id, ignore_errors=True)

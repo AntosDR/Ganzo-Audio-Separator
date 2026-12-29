@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
+from importlib.util import find_spec
 import subprocess
 import sys
 from pathlib import Path
@@ -14,17 +14,20 @@ WORK = ROOT / "build"
 
 
 def main() -> int:
-    if shutil.which("pyinstaller") is None:
+    if find_spec("PyInstaller") is None:
         print(
-            "PyInstaller is not installed. Run "
-            "`python -m pip install -r backend/requirements-build.txt`.",
+            f"PyInstaller is not installed for {sys.executable}. Run "
+            "`python -m pip install -r backend/requirements-build.txt` "
+            "with the same Python interpreter.",
             file=sys.stderr,
         )
         return 1
 
     DIST.mkdir(exist_ok=True)
     command = [
-        "pyinstaller",
+        sys.executable,
+        "-m",
+        "PyInstaller",
         "--noconfirm",
         "--clean",
         "--onefile",
