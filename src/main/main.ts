@@ -48,6 +48,7 @@ let backendStart: Promise<void> | null = null;
 let selectedAudioPath: string | null = null;
 let selectedOutputDirectory: string | null = null;
 let activeProcessingRequests = 0;
+let selectedAudioTrackName: string | null = null;
 let separatorProgressBuffer = '';
 let separatorProgressPasses = 1;
 let separatorProgressPass = 0;
@@ -60,6 +61,26 @@ const trusted = (event: IpcMainInvokeEvent) =>
 	event.sender === mainWindow.webContents &&
 	event.senderFrame?.top === event.senderFrame &&
 	event.senderFrame?.url === mainWindow.webContents.getURL();
+
+type AudioIpcHandler = (
+	event: IpcMainInvokeEvent,
+	...args: unknown[]
+) => unknown;
+
+function handleAudioIpc(
+	channel: string,
+	userMessage: string,
+	handler: AudioIpcHandler,
+) {
+	ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+		try {
+			return await handler(event, ...args);
+		} catch (error) {
+			log.error(`Audio IPC ${channel} failed`, error);
+			throw new Error(userMessage, { cause: error });
+		}
+	});
+}
 
 /** Starts the packaged sidecar or the local Python entry point exactly once. */
 function startBackend(): Promise<void> {
@@ -89,10 +110,20 @@ function startBackend(): Promise<void> {
 		const args = app.isPackaged
 			? []
 			: [path.join(appRoot, 'backend', 'main.py')];
+		const pathEnvKey =
+			Object.keys(process.env).find(
+				(key) => key.toLowerCase() === 'path',
+			) ?? 'PATH';
 		const child = spawn(command, args, {
 			stdio: ['ignore', 'pipe', 'pipe'],
 			env: {
 				...process.env,
+				[pathEnvKey]: [
+					path.dirname(ffmpegPath),
+					process.env[pathEnvKey],
+				]
+					.filter(Boolean)
+					.join(path.delimiter),
 				GANZO_AUTH_TOKEN: backendToken,
 				GANZO_MODEL_DIR: path.join(app.getPath('userData'), 'models'),
 				GANZO_WORK_DIR: path.join(
@@ -176,7 +207,7 @@ function startBackend(): Promise<void> {
 									'audio:backend-event',
 									{
 										type: 'progress',
-										stage: 'Separating stems',
+										stage: "I'm dancing through the voices and instruments...",
 										percent: mappedPercent,
 									} satisfies AudioBackendEvent,
 								);
@@ -224,11 +255,15 @@ async function backendRequest<T>(
 	endpoint: string,
 	method = 'GET',
 	payload?: unknown,
+	timeoutMs?: number,
 ): Promise<T> {
 	await startBackend();
 	if (!backendPort) throw new Error('The audio sidecar is not available.');
 	const response = await fetch(`http://127.0.0.1:${backendPort}${endpoint}`, {
 		method,
+		...(timeoutMs === undefined
+			? {}
+			: { signal: AbortSignal.timeout(timeoutMs) }),
 		headers: {
 			authorization: `Bearer ${backendToken}`,
 			...(payload ? { 'content-type': 'application/json' } : {}),
@@ -238,10 +273,15 @@ async function backendRequest<T>(
 	const result = (await response.json()) as {
 		detail?: string;
 	} & T;
-	if (!response.ok)
+	if (!response.ok) {
+		log.error(
+			`Sidecar request ${method} ${endpoint} failed (${response.status})`,
+			result.detail,
+		);
 		throw new Error(
 			result.detail ?? `Sidecar request failed (${response.status}).`,
 		);
+	}
 	return result;
 }
 
@@ -252,60 +292,87 @@ async function inspectAudio(filePath: string): Promise<AudioTrack> {
 	return audioFileService.inspect(filePath);
 }
 
-ipcMain.handle('audio:select', async (event) => {
-	if (!trusted(event) || !mainWindow) throw new Error('Untrusted renderer.');
-	const result = await dialog.showOpenDialog(mainWindow, {
-		title: 'Select an audio file',
-		properties: ['openFile'],
-		filters: [{ name: 'Audio files', extensions: [...audioExtensions] }],
-	});
-	if (result.canceled || result.filePaths.length === 0) return null;
-	const selected = await inspectAudio(result.filePaths[0]);
-	selectedAudioPath = selected.path;
-	return selected;
-});
+handleAudioIpc(
+	'audio:select',
+	"Couldn't read that audio file. Try another supported file.",
+	async (event) => {
+		if (!trusted(event) || !mainWindow)
+			throw new Error('Untrusted renderer.');
+		const result = await dialog.showOpenDialog(mainWindow, {
+			title: 'Select an audio file',
+			properties: ['openFile'],
+			filters: [
+				{ name: 'Audio files', extensions: [...audioExtensions] },
+			],
+		});
+		if (result.canceled || result.filePaths.length === 0) return null;
+		const selected = await inspectAudio(result.filePaths[0]);
+		selectedAudioPath = selected.path;
+		selectedAudioTrackName = path.parse(selected.path).name;
+		return selected;
+	},
+);
 
-ipcMain.handle('audio:inspect-drop', async (event, filePath: unknown) => {
-	if (!trusted(event) || typeof filePath !== 'string')
-		throw new Error('Untrusted or invalid request.');
-	const selected = await inspectAudio(filePath);
-	selectedAudioPath = selected.path;
-	return selected;
-});
+handleAudioIpc(
+	'audio:inspect-drop',
+	"Couldn't read that audio file. Try another supported file.",
+	async (event, filePath: unknown) => {
+		if (!trusted(event) || typeof filePath !== 'string')
+			throw new Error('Untrusted or invalid request.');
+		const selected = await inspectAudio(filePath);
+		selectedAudioPath = selected.path;
+		selectedAudioTrackName = path.parse(selected.path).name;
+		return selected;
+	},
+);
 
-ipcMain.handle('audio:choose-output', async (event) => {
-	if (!trusted(event) || !mainWindow) throw new Error('Untrusted renderer.');
-	const result = await dialog.showOpenDialog(mainWindow, {
-		title: 'Choose output folder',
-		properties: ['openDirectory', 'createDirectory'],
-	});
-	selectedOutputDirectory = result.canceled
-		? null
-		: (result.filePaths[0] ?? null);
-	return selectedOutputDirectory;
-});
+handleAudioIpc(
+	'audio:choose-output',
+	"Couldn't open the output-folder picker. Please try again.",
+	async (event) => {
+		if (!trusted(event) || !mainWindow)
+			throw new Error('Untrusted renderer.');
+		const result = await dialog.showOpenDialog(mainWindow, {
+			title: 'Choose output folder',
+			properties: ['openDirectory', 'createDirectory'],
+		});
+		selectedOutputDirectory = result.canceled
+			? null
+			: (result.filePaths[0] ?? null);
+		return selectedOutputDirectory;
+	},
+);
 
-ipcMain.handle('audio:models', async (event) => {
-	if (!trusted(event)) throw new Error('Untrusted renderer.');
-	return backendRequest('/models/status');
-});
+handleAudioIpc(
+	'audio:models',
+	"Couldn't load the model library. Please try again.",
+	async (event) => {
+		if (!trusted(event)) throw new Error('Untrusted renderer.');
+		return backendRequest('/models/status', 'GET', undefined, 30_000);
+	},
+);
 
-ipcMain.handle('audio:download-model', async (event, request: unknown) => {
-	if (
-		!trusted(event) ||
-		!request ||
-		typeof request !== 'object' ||
-		!('modelId' in request) ||
-		!('requestId' in request) ||
-		typeof request.modelId !== 'string' ||
-		typeof request.requestId !== 'string'
-	)
-		throw new Error('Invalid model download request.');
-	return backendRequest('/models/download', 'POST', request);
-});
+handleAudioIpc(
+	'audio:download-model',
+	'The model download hit a snag. Check your connection and try again.',
+	async (event, request: unknown) => {
+		if (
+			!trusted(event) ||
+			!request ||
+			typeof request !== 'object' ||
+			!('modelId' in request) ||
+			!('requestId' in request) ||
+			typeof request.modelId !== 'string' ||
+			typeof request.requestId !== 'string'
+		)
+			throw new Error('Invalid model download request.');
+		return backendRequest('/models/download', 'POST', request);
+	},
+);
 
-ipcMain.handle(
+handleAudioIpc(
 	'audio:cancel-model-download',
+	"Couldn't cancel the download. Please try again.",
 	async (event, requestId: unknown) => {
 		if (!trusted(event) || typeof requestId !== 'string')
 			throw new Error('Untrusted or invalid request.');
@@ -316,86 +383,121 @@ ipcMain.handle(
 	},
 );
 
-ipcMain.handle('audio:clear-models', async (event) => {
-	if (!trusted(event)) throw new Error('Untrusted renderer.');
-	return backendRequest('/models', 'DELETE');
-});
+handleAudioIpc(
+	'audio:clear-models',
+	"Couldn't clear the model cache. Please try again.",
+	async (event) => {
+		if (!trusted(event)) throw new Error('Untrusted renderer.');
+		return backendRequest('/models', 'DELETE');
+	},
+);
 
-ipcMain.handle('audio:youtube-fetch', async (event, url: unknown) => {
-	if (!trusted(event) || typeof url !== 'string')
-		throw new Error('Untrusted or invalid request.');
-	const fetched = await backendRequest<{
-		path: string;
-		title: string;
-		thumbnail: string | null;
-	}>('/youtube/fetch', 'POST', { url });
-	const selected = await inspectAudio(fetched.path);
-	selectedAudioPath = selected.path;
-	return {
-		...selected,
-		name: fetched.title,
-		thumbnailUrl: fetched.thumbnail,
-	};
-});
+handleAudioIpc(
+	'audio:youtube-fetch',
+	"We couldn't fetch that YouTube audio. Check the link and try again.",
+	async (event, url: unknown) => {
+		if (!trusted(event) || typeof url !== 'string')
+			throw new Error('Untrusted or invalid request.');
+		const fetched = await backendRequest<{
+			path: string;
+			title: string;
+			thumbnail: string | null;
+		}>('/youtube/fetch', 'POST', { url });
+		const selected = await inspectAudio(fetched.path);
+		selectedAudioPath = selected.path;
+		selectedAudioTrackName = fetched.title;
+		return {
+			...selected,
+			name: fetched.title,
+			thumbnailUrl: fetched.thumbnail,
+		};
+	},
+);
 
-ipcMain.handle('audio:process', async (event, request: unknown) => {
-	if (!trusted(event) || !request || typeof request !== 'object')
-		throw new Error('Untrusted or invalid request.');
-	if (
-		!('inputPath' in request) ||
-		!('outputDir' in request) ||
-		typeof request.inputPath !== 'string' ||
-		typeof request.outputDir !== 'string' ||
-		request.inputPath !== selectedAudioPath ||
-		request.outputDir !== selectedOutputDirectory
-	)
-		throw new Error(
-			'Choose a valid source audio file and output folder first.',
-		);
-	if (activeProcessingRequests === 0) {
-		separatorProgressBuffer = '';
-		separatorProgressPasses =
-			'profile' in request && request.profile === 'precision' ? 2 : 1;
-		separatorProgressPass = 0;
-		lastRawSeparatorPercent = -1;
-		lastMappedSeparatorPercent = 5;
-	}
-	activeProcessingRequests += 1;
-	try {
-		return await backendRequest<{ outputs: string[] }>(
-			'/process',
-			'POST',
-			request,
-		);
-	} finally {
-		activeProcessingRequests -= 1;
-		if (activeProcessingRequests === 0) separatorProgressBuffer = '';
-	}
-});
-
-ipcMain.handle('audio:reveal-output', async (event, outputPath: unknown) => {
-	if (!trusted(event) || typeof outputPath !== 'string')
-		throw new Error('Untrusted or invalid request.');
-	if (
-		!selectedOutputDirectory ||
-		!fs.existsSync(outputPath) ||
-		(() => {
-			const relative = path.relative(
-				path.resolve(selectedOutputDirectory),
-				path.resolve(outputPath),
+handleAudioIpc(
+	'audio:process',
+	'Something went wrong while working on this track. Please try again.',
+	async (event, request: unknown) => {
+		if (!trusted(event) || !request || typeof request !== 'object')
+			throw new Error('Untrusted or invalid request.');
+		if (
+			!('inputPath' in request) ||
+			!('outputDir' in request) ||
+			typeof request.inputPath !== 'string' ||
+			typeof request.outputDir !== 'string' ||
+			request.inputPath !== selectedAudioPath ||
+			request.outputDir !== selectedOutputDirectory ||
+			!selectedAudioTrackName
+		)
+			throw new Error(
+				'Choose a valid source audio file and output folder first.',
 			);
-			return (
-				!relative ||
-				relative.startsWith('..') ||
-				path.isAbsolute(relative)
+		if (activeProcessingRequests === 0) {
+			separatorProgressBuffer = '';
+			separatorProgressPasses =
+				'profile' in request && request.profile === 'precision' ? 2 : 1;
+			separatorProgressPass = 0;
+			lastRawSeparatorPercent = -1;
+			lastMappedSeparatorPercent = 5;
+		}
+		activeProcessingRequests += 1;
+		try {
+			return await backendRequest<{ outputs: string[] }>(
+				'/process',
+				'POST',
+				{ ...request, trackName: selectedAudioTrackName },
 			);
-		})()
-	)
-		throw new Error(
-			'The output path is not inside the selected output folder.',
-		);
-	shell.showItemInFolder(outputPath);
-});
+		} finally {
+			activeProcessingRequests -= 1;
+			if (activeProcessingRequests === 0) separatorProgressBuffer = '';
+		}
+	},
+);
+
+function isWithinSelectedOutputDirectory(outputPath: string) {
+	if (!selectedOutputDirectory || !fs.existsSync(outputPath)) return false;
+	const outputDirectory = fs.realpathSync(selectedOutputDirectory);
+	const resolvedOutputPath = fs.realpathSync(outputPath);
+	const relative = path.relative(outputDirectory, resolvedOutputPath);
+	return (
+		Boolean(relative) &&
+		relative !== '..' &&
+		!relative.startsWith(`..${path.sep}`) &&
+		!path.isAbsolute(relative)
+	);
+}
+
+handleAudioIpc(
+	'audio:reveal-output',
+	"Couldn't open that output file. It may have been moved or deleted.",
+	async (event, outputPath: unknown) => {
+		if (!trusted(event) || typeof outputPath !== 'string')
+			throw new Error('Untrusted or invalid request.');
+		if (!isWithinSelectedOutputDirectory(outputPath))
+			throw new Error(
+				'The output path is not inside the selected output folder.',
+			);
+		shell.showItemInFolder(outputPath);
+	},
+);
+
+handleAudioIpc(
+	'audio:open-output-file',
+	"Couldn't open that file in the default app. Please try again.",
+	async (event, outputPath: unknown) => {
+		if (!trusted(event) || typeof outputPath !== 'string')
+			throw new Error('Untrusted or invalid request.');
+		if (
+			!isWithinSelectedOutputDirectory(outputPath) ||
+			!fs.statSync(outputPath).isFile()
+		)
+			throw new Error(
+				'The output file is not inside the selected output folder.',
+			);
+		const openError = await shell.openPath(outputPath);
+		if (openError) throw new Error(openError);
+	},
+);
 
 app.on('before-quit', () => {
 	backendProcess?.kill();

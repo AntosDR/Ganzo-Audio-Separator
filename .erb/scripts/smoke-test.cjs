@@ -143,6 +143,7 @@ async function main() {
 			'getModels',
 			'inspectDroppedAudio',
 			'onBackendEvent',
+			'openOutputFile',
 			'process',
 			'revealOutput',
 			'selectAudio',

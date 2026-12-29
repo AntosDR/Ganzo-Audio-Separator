@@ -1,15 +1,22 @@
 # Testing
 
-Run the fast end-to-end suite with `npm run test:e2e`. Real-model tests use the
-MP3 fixtures in `e2e/support/` and run only when the model cache is available.
-Point `GANZO_E2E_MODEL_DIR` at a cache containing `htdemucs.yaml`,
-`955717e8-8726e21a.th`, and (for lyric transcription) the
-`whisper/small/` model files:
+Run unit tests with `npm run test:unit`. Run the full suite with `npm test`,
+which also builds the app and runs the Electron E2E tests.
 
-```sh
-GANZO_E2E_MODEL_DIR="$HOME/.config/ganzo-audio-separator/models" npm run test:e2e
-```
+`npm run test:e2e` prepares the real-model tests before launching Playwright.
+It reuses the app's model cache when present; otherwise, it downloads only the
+required Demucs htdemucs and Whisper small models to a persistent cache outside
+the repository. The first run needs internet access and approximately 600 MB of
+free disk space. Later runs reuse the cached files. Model downloads use the
+FFmpeg binary bundled with the app, so a system FFmpeg installation is not
+required.
 
-These tests use GPU acceleration when available, including the CPU fallback,
-and may take several minutes. They link model files into a temporary Electron
-profile and do not download or modify the original cache.
+Set `GANZO_E2E_MODEL_DIR` to use a different persistent model cache. Set
+`GANZO_E2E_PYTHON` to select the Python interpreter used for downloads; by
+default the script uses `backend/.venv` when available, then `PYTHON` or the
+system Python.
+
+The real-model tests use the MP3 fixtures in `e2e/support/`, may take several
+minutes, and use GPU acceleration when available with CPU fallback. Models are
+hard-linked into each temporary Electron profile when possible, with copying as
+a fallback, so the source cache is not modified.

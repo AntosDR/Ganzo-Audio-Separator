@@ -49,6 +49,9 @@ const audioApi = {
 	revealOutput(outputPath: string): Promise<void> {
 		return ipcRenderer.invoke('audio:reveal-output', outputPath);
 	},
+	openOutputFile(outputPath: string): Promise<void> {
+		return ipcRenderer.invoke('audio:open-output-file', outputPath);
+	},
 	onBackendEvent(listener: (event: AudioBackendEvent) => void): () => void {
 		const subscription = (
 			_event: IpcRendererEvent,

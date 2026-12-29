@@ -2,33 +2,13 @@ const { test, expect } = require('playwright/test');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { launchGanzo } = require('./support/electron-app.cjs');
+const {
+	getModelDirectory,
+	hasModelFiles,
+} = require('./support/model-cache.cjs');
 
 const fixturesDirectory = path.join(__dirname, 'support');
-const modelDirectory = process.env.GANZO_E2E_MODEL_DIR;
-
-async function hasRequiredModels({ lyrics = false } = {}) {
-	if (!modelDirectory) return false;
-	const requiredFiles = [
-		'htdemucs.yaml',
-		'955717e8-8726e21a.th',
-		...(lyrics
-			? [
-					path.join('whisper', 'small', 'config.json'),
-					path.join('whisper', 'small', 'model.bin'),
-					path.join('whisper', 'small', 'tokenizer.json'),
-					path.join('whisper', 'small', 'vocabulary.txt'),
-				]
-			: []),
-	];
-	return Promise.all(
-		requiredFiles.map((file) =>
-			fs
-				.access(path.join(modelDirectory, file))
-				.then(() => true)
-				.catch(() => false),
-		),
-	).then((results) => results.every(Boolean));
-}
+const modelDirectory = getModelDirectory();
 
 async function processFixture({ audioFile, mode, transcribeLyrics = false }) {
 	const ganzo = await launchGanzo({
@@ -88,11 +68,15 @@ async function processFixture({ audioFile, mode, transcribeLyrics = false }) {
 			ganzo.page.getByRole('heading', { name: 'Export complete' }),
 		).toBeVisible({ timeout: 600_000 });
 
-		const files = await fs.readdir(ganzo.outputDirectory);
+		const trackOutputDirectory = path.join(
+			ganzo.outputDirectory,
+			path.parse(audioFile).name,
+		);
+		const files = await fs.readdir(trackOutputDirectory);
 		const lyrics = transcribeLyrics
 			? await fs.readFile(
 					path.join(
-						ganzo.outputDirectory,
+						trackOutputDirectory,
 						`${path.parse(audioFile).name}-lyrics.txt`,
 					),
 					'utf8',
@@ -106,8 +90,8 @@ async function processFixture({ audioFile, mode, transcribeLyrics = false }) {
 
 test('separates the real music fixture into drum and no-drum stems', async () => {
 	test.skip(
-		!(await hasRequiredModels()),
-		'Set GANZO_E2E_MODEL_DIR to a cache containing the htdemucs model to run real-audio E2E tests.',
+		!hasModelFiles(modelDirectory, 'separation-fast'),
+		'Run the suite with npm run test:e2e to prepare the required model cache.',
 	);
 	test.setTimeout(600_000);
 	const { files } = await processFixture({
@@ -124,8 +108,11 @@ test('separates the real music fixture into drum and no-drum stems', async () =>
 
 test('transcribes vocals from the real voice fixture', async () => {
 	test.skip(
-		!(await hasRequiredModels({ lyrics: true })),
-		'Set GANZO_E2E_MODEL_DIR to a cache containing htdemucs and Whisper small models to run real-audio E2E tests.',
+		!(
+			hasModelFiles(modelDirectory, 'separation-fast') &&
+			hasModelFiles(modelDirectory, 'whisper-small')
+		),
+		'Run the suite with npm run test:e2e to prepare the required model cache.',
 	);
 	test.setTimeout(600_000);
 	const { files, lyrics } = await processFixture({

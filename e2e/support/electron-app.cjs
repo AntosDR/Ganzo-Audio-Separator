@@ -33,10 +33,20 @@ async function createFixture(directory) {
 	return audioPath;
 }
 
-async function linkRealModels(sourceDirectory, destinationDirectory) {
+async function linkOrCopy(sourcePath, destinationPath) {
+	try {
+		await fs.link(sourcePath, destinationPath);
+	} catch (error) {
+		if (!['EACCES', 'EXDEV', 'EPERM', 'ENOTSUP'].includes(error.code))
+			throw error;
+		await fs.copyFile(sourcePath, destinationPath);
+	}
+}
+
+async function stageRealModels(sourceDirectory, destinationDirectory) {
 	await fs.mkdir(destinationDirectory, { recursive: true });
 	for (const filename of ['htdemucs.yaml', '955717e8-8726e21a.th']) {
-		await fs.symlink(
+		await linkOrCopy(
 			path.join(sourceDirectory, filename),
 			path.join(destinationDirectory, filename),
 		);
@@ -51,7 +61,7 @@ async function linkRealModels(sourceDirectory, destinationDirectory) {
 		'tokenizer.json',
 		'vocabulary.txt',
 	]) {
-		await fs.symlink(
+		await linkOrCopy(
 			path.join(sourceDirectory, 'whisper', 'small', filename),
 			path.join(whisperSmallDirectory, filename),
 		);
@@ -72,7 +82,7 @@ async function launchGanzo({
 	const outputDirectory = path.join(directory, 'output');
 	await fs.mkdir(outputDirectory, { recursive: true });
 	if (modelDirectory) {
-		await linkRealModels(
+		await stageRealModels(
 			modelDirectory,
 			path.join(userDataDirectory, 'models'),
 		);
